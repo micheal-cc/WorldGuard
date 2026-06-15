@@ -63,10 +63,14 @@ import org.bukkit.event.Event.Result;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.entity.EntityMountEvent;
 import org.bukkit.event.entity.PlayerLeashEntityEvent;
+import org.bukkit.event.inventory.InventoryAction;
+import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryMoveItemEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
+import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.event.player.PlayerTakeLecternBookEvent;
 import org.bukkit.event.vehicle.VehicleExitEvent;
+import org.bukkit.inventory.PlayerInventory;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -80,6 +84,7 @@ public class RegionProtectionListener extends AbstractListener {
     private static final String DENY_MESSAGE_KEY = "worldguard.region.lastMessage";
     private static final String DISEMBARK_MESSAGE_KEY = "worldguard.region.disembarkMessage";
     private static final int LAST_MESSAGE_DELAY = 500;
+    private static final int OFF_HAND_SLOT = 40;
 
     /**
      * Construct the listener.
@@ -103,20 +108,20 @@ public class RegionProtectionListener extends AbstractListener {
             return;
         }
 
-        Object rootCause = cause.getRootCause();
+        if (cause.getRootCause() instanceof Player player) {
+            tellErrorMessage(player, location, what);
+        }
+    }
 
-        if (rootCause instanceof Player) {
-            Player player = (Player) rootCause;
-
-            long now = System.currentTimeMillis();
-            Long lastTime = WGMetadata.getIfPresent(player, DENY_MESSAGE_KEY, Long.class);
-            if (lastTime == null || now - lastTime >= LAST_MESSAGE_DELAY) {
-                RegionQuery query = WorldGuard.getInstance().getPlatform().getRegionContainer().createQuery();
-                LocalPlayer localPlayer = getPlugin().wrapPlayer(player);
-                String message = query.queryValue(BukkitAdapter.adapt(location), localPlayer, Flags.DENY_MESSAGE);
-                formatAndSendDenyMessage(what, localPlayer, message);
-                WGMetadata.put(player, DENY_MESSAGE_KEY, now);
-            }
+    private void tellErrorMessage(Player player, Location location, String what) {
+        long now = System.currentTimeMillis();
+        Long lastTime = WGMetadata.getIfPresent(player, DENY_MESSAGE_KEY, Long.class);
+        if (lastTime == null || now - lastTime >= LAST_MESSAGE_DELAY) {
+            RegionQuery query = WorldGuard.getInstance().getPlatform().getRegionContainer().createQuery();
+            LocalPlayer localPlayer = getPlugin().wrapPlayer(player);
+            String message = query.queryValue(BukkitAdapter.adapt(location), localPlayer, Flags.DENY_MESSAGE);
+            formatAndSendDenyMessage(what, localPlayer, message);
+            WGMetadata.put(player, DENY_MESSAGE_KEY, now);
         }
     }
 
@@ -353,6 +358,34 @@ public class RegionProtectionListener extends AbstractListener {
 
         if (!canSpawn) {
             tellErrorMessage(event, event.getCause(), target, what);
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onInventoryClick(InventoryClickEvent event) {
+        InventoryAction action = event.getAction();
+        if (action != InventoryAction.DROP_ONE_SLOT && action != InventoryAction.DROP_ALL_SLOT) {
+            return;
+        }
+
+        if (event.getSlotType() != InventoryType.SlotType.ARMOR
+                && !(event.getClickedInventory() instanceof PlayerInventory && event.getSlot() == OFF_HAND_SLOT)) {
+            return;
+        }
+
+        if (!(event.getWhoClicked() instanceof Player player)) return;
+        if (!isRegionSupportEnabled(player.getWorld())) return;
+
+        Cause cause = Cause.create(player);
+        if (isWhitelisted(cause, player.getWorld(), false)) return;
+
+        Location location = player.getLocation();
+        RegionQuery query = WorldGuard.getInstance().getPlatform().getRegionContainer().createQuery();
+        RegionAssociable associable = createRegionAssociable(cause);
+
+        if (!query.testBuild(BukkitAdapter.adapt(location), associable, Flags.ITEM_DROP)) {
+            tellErrorMessage(player, location, "drop items");
             event.setCancelled(true);
         }
     }
